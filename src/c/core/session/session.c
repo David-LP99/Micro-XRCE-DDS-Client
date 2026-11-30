@@ -824,6 +824,12 @@ void write_submessage_acknack(
         const uxrSession* session,
         uxrStreamId id)
 {
+    // Only an input reliable stream the session has carries state to acknowledge.
+    if (id.index >= session->streams.input_reliable_size)
+    {
+        return;
+    }
+
     uint8_t acknack_buffer[ACKNACK_MAX_MSG_SIZE];
     ucdrBuffer ub;
     ucdr_init_buffer_origin_offset(&ub, acknack_buffer, ACKNACK_MAX_MSG_SIZE, 0u,

@@ -43,6 +43,9 @@ extern "C"
 #undef UXR_MESSAGE_LOG
 #undef UXR_SERIALIZATION_LOG
 #include <c/core/session/session.c>
+
+// Built into the library only with UCLIENT_VERBOSE_MESSAGE, but compiled here so it is always tested.
+#include <c/core/log/log.c>
 }
 
 #include <gtest/gtest.h>
@@ -401,6 +404,86 @@ TEST_F(MalformedInputTest, InfoWithNonAgentConfigIsRejected)
 }
 
 /*
+ * GHSA-2cmh-jh56-mpjm, message logger: with UCLIENT_VERBOSE_MESSAGE the logger decodes every received
+ * message before the session processes it. A CLIENT representation carries its properties as bare `char*`,
+ * and the logger has no storage for them, so they must be rejected instead of copied through whatever
+ * pointer the stack happened to hold.
+ *
+ * The logger's payload lives on the stack, so fill the stack with a non-NULL pattern first: if the payload
+ * were not zeroed, the property pointers would hold that pattern and the decode would write through it.
+ */
+#if defined(_MSC_VER)
+#define MALFORMED_INPUT_NOINLINE __declspec(noinline)
+#else
+#define MALFORMED_INPUT_NOINLINE __attribute__((noinline))
+#endif // if defined(_MSC_VER)
+
+static MALFORMED_INPUT_NOINLINE void dirty_stack()
+{
+    volatile uint8_t junk[8192];
+    for (size_t i = 0; i < sizeof(junk); ++i)
+    {
+        junk[i] = 0xA5;
+    }
+}
+
+static const uint8_t log_client_key[CLIENT_KEY_SIZE] = {
+    0xAA, 0xAA, 0xBB, 0xBB
+};
+
+TEST_F(MalformedInputTest, MessageLogCreateClientWithProperty)
+{
+    std::vector<uint8_t> datagram = {
+        0x81, 0x00, 0x00, 0x00,     // header: session 0x81, stream 0x00 (none), sequence 0
+        0x00, 0x01, 0x24, 0x00,     // CREATE_CLIENT submessage, little endian, length 36
+        'X', 'R', 'C', 'E',         // xrce_cookie
+        0x01, 0x00,                 // xrce_version
+        0x01, 0x0F,                 // xrce_vendor_id
+        0xAA, 0xBB, 0xCC, 0xDD,     // client_key
+        0x81,                       // session_id
+        0x01,                       // optional_properties: present
+        0x00, 0x00,                 // alignment padding
+        0x01, 0x00, 0x00, 0x00,     // properties: 1 element
+        0x02, 0x00, 0x00, 0x00,     // name: length 2
+        'a', 0x00,                  // "a"
+        0x00, 0x00,                 // alignment padding
+        0x02, 0x00, 0x00, 0x00,     // value: length 2
+        'b', 0x00,                  // "b"
+        0x00, 0x02                  // mtu 512
+    };
+
+    dirty_stack();
+    uxr_print_message(UXR_RECV, datagram.data(), datagram.size(), log_client_key);
+}
+
+TEST_F(MalformedInputTest, MessageLogCreateWithClientProperty)
+{
+    std::vector<uint8_t> datagram = {
+        0x81, 0x00, 0x00, 0x00,     // header: session 0x81, stream 0x00 (none), sequence 0
+        0x01, 0x01, 0x28, 0x00,     // CREATE submessage, little endian, length 40
+        0x00, 0x01, 0x00, 0x0E,     // BaseObjectRequest: request_id, object_id
+        0x0E,                       // kind: DDS_XRCE_OBJK_CLIENT
+        'X', 'R', 'C', 'E',         // xrce_cookie
+        0x01, 0x00,                 // xrce_version
+        0x01, 0x0F,                 // xrce_vendor_id
+        0xAA, 0xBB, 0xCC, 0xDD,     // client_key
+        0x81,                       // session_id
+        0x01,                       // optional_properties: present
+        0x00,                       // alignment padding
+        0x01, 0x00, 0x00, 0x00,     // properties: 1 element
+        0x02, 0x00, 0x00, 0x00,     // name: length 2
+        'a', 0x00,                  // "a"
+        0x00, 0x00,                 // alignment padding
+        0x02, 0x00, 0x00, 0x00,     // value: length 2
+        'b', 0x00,                  // "b"
+        0x00, 0x02                  // mtu 512
+    };
+
+    dirty_stack();
+    uxr_print_message(UXR_RECV, datagram.data(), datagram.size(), log_client_key);
+}
+
+/*
  * GHSA-2qvc-vcxg-m2pg: a message on an input reliable stream the session doesn't have must be ignored.
  * No ACKNACK may be built for it, because building one reads the stream's state out of bounds.
  */
@@ -432,6 +515,20 @@ TEST_F(MalformedInputTest, UnknownReliableStream)
     feed(datagram2);
 
     EXPECT_EQ(0, sent_messages);
+}
+
+/*
+ * GHSA-2qvc-vcxg-m2pg, at the source: building an ACKNACK reads the stream's state from input_reliable[],
+ * so write_submessage_acknack itself must refuse a stream the session doesn't have, whatever its caller checked.
+ */
+TEST_F(MalformedInputTest, AcknackForUnknownStreamIsNotBuilt)
+{
+    write_submessage_acknack(&session, uxr_stream_id_from_raw(0xFF, UXR_INPUT_STREAM));   // index 127
+    write_submessage_acknack(&session, uxr_stream_id_from_raw(0x81, UXR_INPUT_STREAM));   // index 1, one past the end
+    EXPECT_EQ(0, sent_messages);
+
+    write_submessage_acknack(&session, uxr_stream_id_from_raw(0x80, UXR_INPUT_STREAM));   // index 0, exists
+    EXPECT_EQ(1, sent_messages);
 }
 
 /*
