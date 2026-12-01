@@ -231,6 +231,7 @@ size_t read_tcp_data(
                     // drop the connection instead of reading it
                     uxr_disconnect_tcp_platform(&transport->platform);
                     transport->input_buffer.state = UXR_TCP_BUFFER_EMPTY;
+                    error_code = 1;
                     exit_flag = true;
                     break;
                 }

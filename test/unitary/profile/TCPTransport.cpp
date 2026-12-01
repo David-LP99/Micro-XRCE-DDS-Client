@@ -119,6 +119,7 @@ protected:
     {
         incoming.clear();
         disconnected = false;
+        error_code = 0;     // file-scope in tcp_transport.c: don't let one test's error leak into the next
         uxr_init_tcp_transport(&transport, UXR_IPv4, "127.0.0.1", "2018");
     }
 
@@ -166,6 +167,20 @@ TEST_F(TCPTransportTest, OversizedFrameIsRejected)
     size_t length = 0;
     EXPECT_FALSE(receive(length));
     EXPECT_TRUE(disconnected);
+    EXPECT_NE(0, transport.comm.comm_error());
+}
+
+/*
+ * The smallest frame that doesn't fit: one byte more than the input buffer.
+ */
+TEST_F(TCPTransportTest, FrameOneByteTooBigIsRejected)
+{
+    incoming = {frame(buffer_size + 1)};
+
+    size_t length = 0;
+    EXPECT_FALSE(receive(length));
+    EXPECT_TRUE(disconnected);
+    EXPECT_NE(0, transport.comm.comm_error());
 }
 
 /*
@@ -185,6 +200,7 @@ TEST_F(TCPTransportTest, OversizedSplitFrameIsRejected)
     size_t length = 0;
     EXPECT_FALSE(receive(length));
     EXPECT_TRUE(disconnected);
+    EXPECT_NE(0, transport.comm.comm_error());
 }
 
 /*
@@ -198,4 +214,5 @@ TEST_F(TCPTransportTest, FrameThatFillsTheBufferIsReceived)
     EXPECT_TRUE(receive(length));
     EXPECT_EQ(buffer_size, length);
     EXPECT_FALSE(disconnected);
+    EXPECT_EQ(0, transport.comm.comm_error());
 }
