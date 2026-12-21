@@ -274,3 +274,60 @@ TEST_F(InputReliableStreamTest, FragmentationJumpToNextBufferLastPosition)
     EXPECT_EQ(slot_0 + capacity - 1, ub.final);
     EXPECT_EQ(size_t(0), uxr_get_reliable_buffer_size(&stream.base, 0));
 }
+
+// OnGetFragmentationInfo takes no context pointer, so the call counter has to be file-scope.
+static size_t fragmentation_info_calls = 0;
+static const size_t FRAGMENTATION_INFO_CALL_LIMIT = 16 * HISTORY;
+
+// Same classification as on_get_fragmentation_info() in session.c (submessage id at byte 0,
+// flags at byte 1), plus a watchdog: past the call limit it reports NO_FRAGMENTED, which ends
+// any walk over the history, so an unbounded walk makes the test fail instead of hang.
+static FragmentationInfo watchdog_fragmentation_info(
+        uint8_t* buffer)
+{
+    if (++fragmentation_info_calls > FRAGMENTATION_INFO_CALL_LIMIT)
+    {
+        return NO_FRAGMENTED;
+    }
+    if (SUBMESSAGE_ID_FRAGMENT == buffer[0])
+    {
+        return (buffer[1] & FLAG_LAST_FRAGMENT) ? LAST_FRAGMENT : INTERMEDIATE_FRAGMENT;
+    }
+    return NO_FRAGMENTED;
+}
+
+// A history whose every slot holds an INTERMEDIATE fragment contains no complete message.
+// Looking for the last fragment must visit each slot at most once and report it as not ready.
+TEST_F(InputReliableStreamTest, FullIntermediateFragmentWindow)
+{
+    uxrInputReliableStream local_stream;
+    uint8_t local_buffer[BUFFER_SIZE];
+    uxr_init_input_reliable_stream(&local_stream, local_buffer, BUFFER_SIZE, HISTORY, watchdog_fragmentation_info);
+
+    // Submessage id 13 (FRAGMENT), flags 0x01 (little endian, not last), length 4 (LE), payload.
+    uint8_t fragment[] = {0x0D, 0x01, 0x04, 0x00, 0xAA, 0xAA, 0xAA, 0xAA};
+    bool stored = false;
+    fragmentation_info_calls = 0;
+
+    // Fill every slot but the last one: each search ends at the next empty slot.
+    for (uxrSeqNum seq = 0; seq < HISTORY - 1; ++seq)
+    {
+        EXPECT_FALSE(uxr_receive_reliable_message(&local_stream, seq, fragment, sizeof(fragment), &stored));
+        EXPECT_TRUE(stored);
+    }
+
+    // The fragment stored in the last free slot fills the history.
+    fragmentation_info_calls = 0;
+    EXPECT_FALSE(uxr_receive_reliable_message(&local_stream, uxrSeqNum(HISTORY - 1), fragment, sizeof(fragment),
+            &stored));
+    EXPECT_TRUE(stored);
+    // One call to classify the received message, plus at most one per slot.
+    EXPECT_LE(fragmentation_info_calls, 1 + HISTORY);
+
+    // Asking for the next message searches the same full history.
+    ucdrBuffer ub;
+    fragmentation_info_calls = 0;
+    EXPECT_FALSE(uxr_next_input_reliable_buffer_available(&local_stream, &ub, SUBHEADER_SIZE));
+    // One call to classify the next message, plus at most one per slot.
+    EXPECT_LE(fragmentation_info_calls, 1 + HISTORY);
+}
