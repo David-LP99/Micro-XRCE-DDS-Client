@@ -191,7 +191,8 @@ inline void read_format_data(
                 SampleIdentity sample_id;
                 size_t offset = temp_buffer.offset;
 
-                if (uxr_deserialize_SampleIdentity(&temp_buffer, &sample_id))
+                if (uxr_deserialize_SampleIdentity(&temp_buffer, &sample_id)
+                        && (temp_buffer.offset - offset) <= length)
                 {
                     uint16_t request_length = (uint16_t)(length - (temp_buffer.offset - offset));
                     ucdr_init_buffer(&temp_buffer, temp_buffer.iterator,
@@ -219,7 +220,8 @@ inline void read_format_data(
                 BaseObjectRequest request;
                 size_t offset = temp_buffer.offset;
 
-                if (uxr_deserialize_BaseObjectRequest(&temp_buffer, &request))
+                if (uxr_deserialize_BaseObjectRequest(&temp_buffer, &request)
+                        && (temp_buffer.offset - offset) <= length)
                 {
                     uint16_t reply_length = (uint16_t)(length - (temp_buffer.offset - offset));
                     ucdr_init_buffer(&temp_buffer, temp_buffer.iterator,
@@ -238,7 +240,6 @@ inline void read_format_data(
                     session->on_data_flag = true;
                 }
             }
-            ub->iterator += length;
             break;
         }
         default:

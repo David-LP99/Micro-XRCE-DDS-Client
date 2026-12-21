@@ -549,3 +549,159 @@ TEST_F(MalformedInputTest, KnownReliableStreamStillAcks)
 
     EXPECT_EQ(1, sent_messages);
 }
+
+/*
+ * DATA submessages whose length doesn't match their content must not reach the callbacks,
+ * and a well-formed one must be delivered once, including when it arrives fragmented.
+ */
+struct Received
+{
+    int calls = 0;
+    std::vector<uint8_t> data;
+};
+
+static void on_topic(
+        uxrSession*,
+        uxrObjectId,
+        uint16_t,
+        uxrStreamId,
+        ucdrBuffer* ub,
+        uint16_t length,
+        void* args)
+{
+    Received* received = static_cast<Received*>(args);
+    received->calls++;
+    received->data.resize(length);
+    (void) ucdr_deserialize_array_uint8_t(ub, received->data.data(), length);
+}
+
+static void on_request(
+        uxrSession*,
+        uxrObjectId,
+        uint16_t,
+        SampleIdentity*,
+        ucdrBuffer*,
+        uint16_t,
+        void* args)
+{
+    static_cast<Received*>(args)->calls++;
+}
+
+static void on_reply(
+        uxrSession*,
+        uxrObjectId,
+        uint16_t,
+        uint16_t,
+        ucdrBuffer*,
+        uint16_t,
+        void* args)
+{
+    static_cast<Received*>(args)->calls++;
+}
+
+TEST_F(MalformedInputTest, DataLongerThanMessageIsNotDispatched)
+{
+    Received received;
+    uxr_set_topic_callback(&session, on_topic, &received);
+
+    const std::vector<uint8_t> datagram = {
+        0x81, 0x00, 0x00, 0x00,     // header: session 0x81, stream 0x00 (none), seq 0
+        0x09, 0x01, 0xFF, 0xFF,     // DATA submessage, little endian, length 0xFFFF
+        0x00, 0x01, 0x00, 0x16,     // BaseObjectRequest: request 0x0001, DATAREADER 0x001
+        0xAA, 0xAA, 0xAA, 0xAA      // the only payload bytes
+    };
+    feed(datagram);
+
+    EXPECT_EQ(0, received.calls);
+}
+
+TEST_F(MalformedInputTest, DataShorterThanObjectRequestIsNotDispatched)
+{
+    Received received;
+    uxr_set_topic_callback(&session, on_topic, &received);
+
+    const std::vector<uint8_t> datagram = {
+        0x81, 0x00, 0x00, 0x00,     // header: session 0x81, stream 0x00 (none), seq 0
+        0x09, 0x01, 0x02, 0x00,     // DATA submessage, little endian, length 2
+        0x00, 0x01, 0x00, 0x16      // BaseObjectRequest: request 0x0001, DATAREADER 0x001
+    };
+    feed(datagram);
+
+    EXPECT_EQ(0, received.calls);
+}
+
+TEST_F(MalformedInputTest, RequestShorterThanSampleIdentityIsNotDispatched)
+{
+    Received received;
+    uxr_set_request_callback(&session, on_request, &received);
+
+    std::vector<uint8_t> datagram = {
+        0x81, 0x00, 0x00, 0x00,     // header: session 0x81, stream 0x00 (none), seq 0
+        0x09, 0x01, 0x08, 0x00,     // DATA submessage, little endian, length 8
+        0x00, 0x01, 0x00, 0x18,     // BaseObjectRequest: request 0x0001, REPLIER 0x001
+        0x00, 0x00, 0x00, 0x00      // payload, shorter than the 24-byte SampleIdentity
+    };
+    datagram.resize(datagram.size() + 24, 0x00);  // bytes after the submessage that would complete one
+    feed(datagram);
+
+    EXPECT_EQ(0, received.calls);
+}
+
+TEST_F(MalformedInputTest, TwoRepliesInOneMessageAreDelivered)
+{
+    Received received;
+    uxr_set_reply_callback(&session, on_reply, &received);
+
+    const std::vector<uint8_t> datagram = {
+        0x81, 0x00, 0x00, 0x00,     // header: session 0x81, stream 0x00 (none), seq 0
+        0x09, 0x01, 0x08, 0x00,     // DATA submessage, little endian, length 8
+        0x00, 0x01, 0x00, 0x17,     // BaseObjectRequest: request 0x0001, REQUESTER 0x001
+        0x00, 0x01, 0x00, 0x00,     // reply: the request it answers
+        0x09, 0x01, 0x08, 0x00,     // a second, identical reply
+        0x00, 0x01, 0x00, 0x17,
+        0x00, 0x01, 0x00, 0x00
+    };
+    feed(datagram);
+
+    EXPECT_EQ(2, received.calls);
+}
+
+/*
+ * Guard: a DATA submessage longer than one slot of the reliable stream arrives in two fragments,
+ * and is read across both slots, past what is left of the first one.
+ */
+TEST_F(MalformedInputTest, FragmentedDataIsDelivered)
+{
+    Received received;
+    uxr_set_topic_callback(&session, on_topic, &received);
+
+    std::vector<uint8_t> payload(64);
+    for (size_t i = 0; i < payload.size(); ++i)
+    {
+        payload[i] = uint8_t(i);
+    }
+
+    std::vector<uint8_t> data = {
+        0x09, 0x01, 0x44, 0x00,     // DATA submessage, little endian, length 68
+        0x00, 0x01, 0x00, 0x16      // BaseObjectRequest: request 0x0001, DATAREADER 0x001
+    };
+    data.insert(data.end(), payload.begin(), payload.end());
+
+    std::vector<uint8_t> first = {
+        0x81, 0x80, 0x00, 0x00,     // header: session 0x81, stream 0x80 (reliable, index 0), seq 0
+        0x0D, 0x01, 0x28, 0x00      // FRAGMENT submessage, little endian, length 40
+    };
+    first.insert(first.end(), data.begin(), data.begin() + 40);
+
+    std::vector<uint8_t> last = {
+        0x81, 0x80, 0x01, 0x00,     // header: session 0x81, stream 0x80 (reliable, index 0), seq 1
+        0x0D, 0x03, 0x20, 0x00      // FRAGMENT submessage, little endian, last, length 32
+    };
+    last.insert(last.end(), data.begin() + 40, data.end());
+
+    feed(first);
+    feed(last);
+
+    EXPECT_EQ(1, received.calls);
+    EXPECT_EQ(payload, received.data);
+}

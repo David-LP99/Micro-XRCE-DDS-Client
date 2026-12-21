@@ -45,6 +45,7 @@
 #define ACKNACK_MAX_MSG_SIZE        (MAX_HEADER_SIZE + SUBHEADER_SIZE + ACKNACK_PAYLOAD_SIZE)
 #define TIMESTAMP_PAYLOAD_SIZE      8
 #define TIMESTAMP_MAX_MSG_SIZE      (MAX_HEADER_SIZE + SUBHEADER_SIZE + TIMESTAMP_PAYLOAD_SIZE)
+#define BASE_OBJECT_REQUEST_SIZE    4
 
 static bool listen_message(
         uxrSession* session,
@@ -1024,16 +1025,30 @@ void read_submessage_data(
         uxrStreamId stream_id,
         uint8_t format)
 {
-    BaseObjectRequest base;
-    uxr_deserialize_BaseObjectRequest(submessage, &base);
-    length = (uint16_t)(length - 4); //CHANGE: by a future size_of_BaseObjectRequest
+    // The payload starts with a BaseObjectRequest and must fit in what is left of the message.
+    // A reassembled fragmented message continues in the next slots of the stream, so only the first
+    // slot is visible here; reading it is bounded by the stream instead.
+    bool well_formed = (BASE_OBJECT_REQUEST_SIZE <= length)
+            && ((NULL != submessage->on_full_buffer) || (length <= ucdr_buffer_remaining(submessage)));
 
-    uxrObjectId object_id;
-    uint16_t request_id;
-    uxr_parse_base_object_request(&base, &object_id, &request_id);
+    if (well_formed)
+    {
+        BaseObjectRequest base;
+        uxr_deserialize_BaseObjectRequest(submessage, &base);
+        length = (uint16_t)(length - BASE_OBJECT_REQUEST_SIZE);
 
-    process_status(session, object_id, request_id, UXR_STATUS_OK);
-    read_submessage_format(session, submessage, length, format, stream_id, object_id, request_id);
+        uxrObjectId object_id;
+        uint16_t request_id;
+        uxr_parse_base_object_request(&base, &object_id, &request_id);
+
+        process_status(session, object_id, request_id, UXR_STATUS_OK);
+        read_submessage_format(session, submessage, length, format, stream_id, object_id, request_id);
+    }
+    else
+    {
+        // Without a valid length the next submessage can't be located, so it is dropped.
+        ucdr_advance_buffer(submessage, ucdr_buffer_remaining(submessage));
+    }
 }
 
 void read_submessage_heartbeat(
