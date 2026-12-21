@@ -189,6 +189,7 @@ bool check_last_fragment(
     uxrSeqNum next = stream->last_handled;
     bool more_messages;
     bool found = false;
+    size_t processed = 0;
     do
     {
         next = uxr_seq_num_add(next, 1);
@@ -204,8 +205,9 @@ bool check_last_fragment(
                 break;
             }
         }
+        processed++;
     }
-    while (more_messages);
+    while (more_messages && processed < stream->base.history);
 
     *last_fragment = next;
     return found;
