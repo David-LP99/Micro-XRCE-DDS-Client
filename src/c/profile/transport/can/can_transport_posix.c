@@ -106,8 +106,6 @@ size_t uxr_read_can_data_platform(
         int timeout,
         uint8_t* errcode)
 {
-    (void) len;
-
     struct canfd_frame frame = {
         0
     };
@@ -119,7 +117,8 @@ size_t uxr_read_can_data_platform(
     {
         ssize_t bytes_received = read(platform->poll_fd.fd, &frame, sizeof(struct canfd_frame));
 
-        if (-1 != bytes_received && frame.data[0] < CANFD_MTU)
+        // data[0] is the payload length: the payload follows it in the frame, and must fit in the buffer.
+        if (-1 != bytes_received && frame.data[0] < frame.len && frame.data[0] <= len)
         {
             memcpy(buf, &frame.data[1], frame.data[0]);
             rv = (size_t) frame.data[0];
