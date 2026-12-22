@@ -94,6 +94,9 @@ unitary_test(DiscoveryTransport profile/DiscoveryTransport.cpp)
 if(UCLIENT_PROFILE_TCP)
     unitary_test(TCPTransport       profile/TCPTransport.cpp)
 endif()
+if(UCLIENT_PLATFORM_LINUX)
+    unitary_test(CANTransport       profile/CANTransport.cpp)
+endif()
 
 target_link_libraries(DiscoveryTransport PRIVATE microxrcedds_client)
 
